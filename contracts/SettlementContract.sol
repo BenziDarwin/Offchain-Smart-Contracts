@@ -89,6 +89,7 @@ contract SettlementContract {
     
     /**
      * @notice Creates a new payable transaction
+     * @dev Removed onlyOwner - anyone can create payables
      * @param id Unique identifier for the transaction (bytes32)
      * @param to Recipient address
      * @param amount Amount in wei to be paid
@@ -97,7 +98,7 @@ contract SettlementContract {
         bytes32 id,
         address to,
         uint256 amount
-    ) external onlyOwner whenNotPaused {
+    ) external whenNotPaused {
         require(to != address(0), "Invalid recipient address");
         require(amount > 0, "Amount must be greater than 0");
         require(payables[id].id == bytes32(0), "Payable already exists");
@@ -117,7 +118,7 @@ contract SettlementContract {
     
     /**
      * @notice Settles a payable with zero-knowledge proof verification
-     * @dev This function verifies the ZK proof and transfers funds if valid
+     * @dev Removed onlyOwner - anyone with valid proof can settle
      * @param id Transaction identifier
      * @param a Proof point A (zkSNARK component)
      * @param b Proof point B (zkSNARK component) 
@@ -130,7 +131,7 @@ contract SettlementContract {
         uint[2][2] calldata b,
         uint[2] calldata c,
         uint[] calldata publicSignals
-    ) external onlyOwner whenNotPaused {
+    ) external whenNotPaused {
         Payable storage acc_payable = payables[id];
         
         require(acc_payable.id != bytes32(0), "Payable does not exist");

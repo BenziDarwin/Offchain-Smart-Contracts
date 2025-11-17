@@ -1,0 +1,9 @@
+{
+  "network": "localhost",
+  "deployer": "0xC6cE5c5D2EBC06e592A4D840e5d4135396d4E34c",
+  "timestamp": "2025-11-17T20:23:01.337Z",
+  "contracts": {
+    "Groth16Verifier": "0x7Aaf3b8668C783a61D81aBcc6804730E3fc6B823",
+    "SettlementContract": "0xDEd4b9116221aBa576a7fF2204C8847Fc87b41F1"
+  }
+}

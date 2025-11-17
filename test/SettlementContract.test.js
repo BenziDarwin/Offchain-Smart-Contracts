@@ -93,9 +93,13 @@ describe("SettlementContract", function () {
       const txId = ethers.id("tx-001");
       const amount = ethers.parseEther("1");
       
-      await expect(settlement.createPayable(txId, addr1.address, amount))
+      const tx = await settlement.createPayable(txId, addr1.address, amount);
+      const receipt = await tx.wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      
+      await expect(tx)
         .to.emit(settlement, "PayableCreated")
-        .withArgs(txId, addr1.address, amount, await ethers.provider.getBlock('latest').then(b => b.timestamp + 1));
+        .withArgs(txId, addr1.address, amount, block.timestamp);
       
       const payable = await settlement.getPayable(txId);
       expect(payable.id).to.equal(txId);
@@ -104,15 +108,23 @@ describe("SettlementContract", function () {
       expect(payable.settled).to.equal(false);
     });
     
-    it("Should reject creation from non-owner", async function () {
+    it("Should allow non-owner to create payable", async function () {
       const { settlement, addr1, addr2 } = await loadFixture(deployWithFundsFixture);
       
       const txId = ethers.id("tx-002");
       const amount = ethers.parseEther("1");
       
-      await expect(
-        settlement.connect(addr1).createPayable(txId, addr2.address, amount)
-      ).to.be.revertedWith("Only owner can call this function");
+      // Non-owner can now create payables
+      const tx = await settlement.connect(addr1).createPayable(txId, addr2.address, amount);
+      const receipt = await tx.wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      
+      await expect(tx)
+        .to.emit(settlement, "PayableCreated")
+        .withArgs(txId, addr2.address, amount, block.timestamp);
+      
+      const payable = await settlement.getPayable(txId);
+      expect(payable.to).to.equal(addr2.address);
     });
     
     it("Should reject zero amount", async function () {
@@ -184,10 +196,13 @@ describe("SettlementContract", function () {
       const balanceBefore = await ethers.provider.getBalance(addr1.address);
       
       // Settle payable
-      await expect(
-        settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals)
-      ).to.emit(settlement, "PayableSettled")
-        .withArgs(txId, addr1.address, amount, await ethers.provider.getBlock('latest').then(b => b.timestamp + 1));
+      const tx = await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+      const receipt = await tx.wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      
+      await expect(tx)
+        .to.emit(settlement, "PayableSettled")
+        .withArgs(txId, addr1.address, amount, block.timestamp);
       
       const balanceAfter = await ethers.provider.getBalance(addr1.address);
       expect(balanceAfter - balanceBefore).to.equal(amount);
@@ -198,13 +213,13 @@ describe("SettlementContract", function () {
       expect(await settlement.isSettled(txId)).to.equal(true);
     });
     
-    it("Should reject settlement from non-owner", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+    it("Should allow non-owner to settle with valid proof", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deployWithFundsFixture);
       
       const txId = ethers.id("tx-102");
       const amount = ethers.parseEther("1");
       
-      await settlement.createPayable(txId, addr1.address, amount);
+      await settlement.createPayable(txId, addr2.address, amount);
       
       const proof = {
         a: [1, 2],
@@ -213,9 +228,19 @@ describe("SettlementContract", function () {
         publicSignals: [9, 10]
       };
       
-      await expect(
-        settlement.connect(addr1).settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals)
-      ).to.be.revertedWith("Only owner can call this function");
+      const balanceBefore = await ethers.provider.getBalance(addr2.address);
+      
+      // Non-owner can now settle with valid proof
+      const tx = await settlement.connect(addr1).settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+      const receipt = await tx.wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      
+      await expect(tx)
+        .to.emit(settlement, "PayableSettled")
+        .withArgs(txId, addr2.address, amount, block.timestamp);
+      
+      const balanceAfter = await ethers.provider.getBalance(addr2.address);
+      expect(balanceAfter - balanceBefore).to.equal(amount);
     });
     
     it("Should reject settlement of non-existent payable", async function () {
@@ -424,6 +449,26 @@ describe("SettlementContract", function () {
         settlement.transferOwnership(ethers.ZeroAddress)
       ).to.be.revertedWith("Invalid new owner");
     });
+    
+    it("Should reject pause from non-owner", async function () {
+      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
+      
+      await expect(
+        settlement.connect(addr1).pause()
+      ).to.be.revertedWith("Only owner can call this function");
+    });
+    
+    it("Should reject unpause from non-owner", async function () {
+      const { settlement, owner, addr1 } = await loadFixture(deploySettlementFixture);
+      
+      // Owner pauses first
+      await settlement.pause();
+      
+      // Non-owner tries to unpause
+      await expect(
+        settlement.connect(addr1).unpause()
+      ).to.be.revertedWith("Only owner can call this function");
+    });
   });
   
   // ============ Integration Tests ============
@@ -483,6 +528,32 @@ describe("SettlementContract", function () {
       
       expect(balanceAfter - balanceBefore).to.equal(amount);
       expect(await settlement.getBalance()).to.equal(ethers.parseEther("3"));
+    });
+    
+    it("Should allow anyone to settle their own payables", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deployWithFundsFixture);
+      
+      const txId1 = ethers.id("tx-500");
+      const txId2 = ethers.id("tx-501");
+      const amount = ethers.parseEther("1");
+      
+      // Create payables
+      await settlement.connect(addr1).createPayable(txId1, addr1.address, amount);
+      await settlement.connect(addr2).createPayable(txId2, addr2.address, amount);
+      
+      const proof = {
+        a: [1, 2],
+        b: [[3, 4], [5, 6]],
+        c: [7, 8],
+        publicSignals: [9, 10]
+      };
+      
+      // Each address settles their own
+      await settlement.connect(addr1).settlePayable(txId1, proof.a, proof.b, proof.c, proof.publicSignals);
+      await settlement.connect(addr2).settlePayable(txId2, proof.a, proof.b, proof.c, proof.publicSignals);
+      
+      expect(await settlement.isSettled(txId1)).to.equal(true);
+      expect(await settlement.isSettled(txId2)).to.equal(true);
     });
   });
 });
