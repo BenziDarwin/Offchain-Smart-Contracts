@@ -1,7 +1,7 @@
 const hre = require("hardhat");
 
 /**
- * Deployment script for SettlementContract
+ * Deployment script for SettlementContract and SimpleToken
  * 
  * Usage:
  *   npx hardhat run scripts/deploy.js --network localhost
@@ -31,25 +31,46 @@ async function main() {
   
   console.log("✅ SettlementContract deployed to:", settlementAddress);
   
-  // Optional: Fund the contract with initial ETH
+  // Deploy SimpleToken
+  console.log("\n📝 Deploying SimpleToken...");
+  const initialSupply = 1000000; // 1 million tokens
+  
+  const SimpleToken = await hre.ethers.getContractFactory("SimpleToken");
+  const token = await SimpleToken.deploy(initialSupply);
+  await token.waitForDeployment();
+  const tokenAddress = await token.getAddress();
+  
+  console.log("✅ SimpleToken deployed to:", tokenAddress);
+  console.log("   Token Name:", await token.name());
+  console.log("   Token Symbol:", await token.symbol());
+  console.log("   Total Supply:", hre.ethers.formatEther(await token.totalSupply()), "tokens");
+  console.log("   Deployer (Token Holder):", deployer.address);
+  console.log("   Deployer Balance:", hre.ethers.formatEther(await token.balanceOf(deployer.address)), "tokens");
+  
+  // Optional: Fund the settlement contract with initial ETH
   const initialFunding = hre.ethers.parseEther("1"); // 1 ETH
-  console.log("\n💰 Funding contract with", hre.ethers.formatEther(initialFunding), "ETH...");
+  console.log("\n💰 Funding SettlementContract with", hre.ethers.formatEther(initialFunding), "ETH...");
   const tx = await settlement.deposit({ value: initialFunding });
   await tx.wait();
   
-  console.log("✅ Contract funded successfully");
+  console.log("✅ SettlementContract funded successfully");
   console.log("Contract balance:", hre.ethers.formatEther(await settlement.getBalance()), "ETH");
   
   // Summary
-  console.log("\n" + "=".repeat(60));
+  console.log("\n" + "=".repeat(70));
   console.log("DEPLOYMENT SUMMARY");
-  console.log("=".repeat(60));
+  console.log("=".repeat(70));
   console.log("Deployer:", deployer.address);
   console.log("Network:", hre.network.name);
+  console.log("-".repeat(70));
   console.log("Groth16Verifier:", verifierAddress);
   console.log("SettlementContract:", settlementAddress);
-  console.log("Contract Balance:", hre.ethers.formatEther(await settlement.getBalance()), "ETH");
-  console.log("=".repeat(60));
+  console.log("SimpleToken:", tokenAddress);
+  console.log("-".repeat(70));
+  console.log("Settlement Balance:", hre.ethers.formatEther(await settlement.getBalance()), "ETH");
+  console.log("Token Supply:", hre.ethers.formatEther(await token.totalSupply()), "tokens");
+  console.log("Token Holder:", deployer.address);
+  console.log("=".repeat(70));
   
   // Save deployment addresses
   const fs = require("fs");
@@ -59,7 +80,15 @@ async function main() {
     timestamp: new Date().toISOString(),
     contracts: {
       Groth16Verifier: verifierAddress,
-      SettlementContract: settlementAddress
+      SettlementContract: settlementAddress,
+      SimpleToken: {
+        address: tokenAddress,
+        name: await token.name(),
+        symbol: await token.symbol(),
+        decimals: await token.decimals(),
+        totalSupply: (await token.totalSupply()).toString(),
+        initialHolder: deployer.address
+      }
     }
   };
   
@@ -75,11 +104,18 @@ async function main() {
   
   console.log("\n📄 Deployment info saved to:", `${deploymentsDir}/${hre.network.name}.json`);
   
+  // Create .env template
+  console.log("\n📋 Add these to your .env file:");
+  console.log(`SETTLEMENT_CONTRACT_ADDRESS=${settlementAddress}`);
+  console.log(`VERIFIER_CONTRACT_ADDRESS=${verifierAddress}`);
+  console.log(`TOKEN_CONTRACT_ADDRESS=${tokenAddress}`);
+  
   // Verification instructions
   if (hre.network.name !== "hardhat" && hre.network.name !== "localhost") {
-    console.log("\n📋 To verify contracts on Etherscan:");
+    console.log("\n🔍 To verify contracts on Etherscan:");
     console.log(`npx hardhat verify --network ${hre.network.name} ${verifierAddress}`);
     console.log(`npx hardhat verify --network ${hre.network.name} ${settlementAddress}`);
+    console.log(`npx hardhat verify --network ${hre.network.name} ${tokenAddress} ${initialSupply}`);
   }
 }
 
