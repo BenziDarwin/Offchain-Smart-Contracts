@@ -1,57 +1,227 @@
-# Sample Hardhat 3 Beta Project (`mocha` and `ethers`)
+# Off-Chain Settlement Smart Contracts
 
-This project showcases a Hardhat 3 Beta project using `mocha` for tests and the `ethers` library for Ethereum interactions.
+Zero-knowledge proof-based settlement system for off-chain transactions on Ethereum.
 
-To learn more about the Hardhat 3 Beta, please visit the [Getting Started guide](https://hardhat.org/docs/getting-started#getting-started-with-hardhat-3). To share your feedback, join our [Hardhat 3 Beta](https://hardhat.org/hardhat3-beta-telegram-group) Telegram group or [open an issue](https://github.com/NomicFoundation/hardhat/issues/new) in our GitHub issue tracker.
+## 🏗️ Architecture
 
-## Project Overview
+This system consists of two main contracts:
 
-This example project includes:
+1. **SettlementContract** - Manages payable transactions and handles settlement with ZK proof verification
+2. **Groth16Verifier** - Template for zero-knowledge proof verification (requires production implementation)
 
-- A simple Hardhat configuration file.
-- Foundry-compatible Solidity unit tests.
-- TypeScript integration tests using `mocha` and ethers.js
-- Examples demonstrating how to connect to different types of networks, including locally simulating OP mainnet.
+## 📋 Prerequisites
 
-## Usage
+- Node.js >= 18.0.0
+- npm or yarn
+- Hardhat
 
-### Running Tests
+## 🚀 Installation
 
-To run all the tests in the project, execute the following command:
+```bash
+npm install
+```
 
-```shell
+## 🔧 Configuration
+
+1. Copy the environment template:
+```bash
+cp .env.example .env
+```
+
+2. Fill in your configuration:
+   - RPC URLs for your target networks
+   - Private key for deployment
+   - Etherscan API key for verification
+
+## 🧪 Testing
+
+Run the complete test suite:
+
+```bash
 npx hardhat test
 ```
 
-You can also selectively run the Solidity or `mocha` tests:
+Run with gas reporting:
 
-```shell
-npx hardhat test solidity
-npx hardhat test mocha
+```bash
+REPORT_GAS=true npx hardhat test
 ```
 
-### Make a deployment to Sepolia
+Run specific test file:
 
-This project includes an example Ignition module to deploy the contract. You can deploy this module to a locally simulated chain or to Sepolia.
-
-To run the deployment to a local chain:
-
-```shell
-npx hardhat ignition deploy ignition/modules/Counter.ts
+```bash
+npx hardhat test test/SettlementContract.test.js
 ```
 
-To run the deployment to Sepolia, you need an account with funds to send the transaction. The provided Hardhat configuration includes a Configuration Variable called `SEPOLIA_PRIVATE_KEY`, which you can use to set the private key of the account you want to use.
+## 📦 Compilation
 
-You can set the `SEPOLIA_PRIVATE_KEY` variable using the `hardhat-keystore` plugin or by setting it as an environment variable.
-
-To set the `SEPOLIA_PRIVATE_KEY` config variable using `hardhat-keystore`:
-
-```shell
-npx hardhat keystore set SEPOLIA_PRIVATE_KEY
+```bash
+npx hardhat compile
 ```
 
-After setting the variable, you can run the deployment with the Sepolia network:
+## 🚢 Deployment
 
-```shell
-npx hardhat ignition deploy --network sepolia ignition/modules/Counter.ts
+### Option 1: Using Hardhat Ignition (Recommended)
+
+```bash
+# Local network
+npx hardhat ignition deploy ignition/modules/Settlement.js --network localhost
+
+# Testnet (Sepolia)
+npx hardhat ignition deploy ignition/modules/Settlement.js --network sepolia
+
+# With initial funding
+npx hardhat ignition deploy ignition/modules/Settlement.js --network sepolia --parameters '{"initialFunding": "1000000000000000000"}'
 ```
+
+### Option 2: Using deployment script
+
+```bash
+# Local network
+npx hardhat run scripts/deploy.js --network localhost
+
+# Testnet
+npx hardhat run scripts/deploy.js --network sepolia
+
+# Mainnet (use with caution!)
+npx hardhat run scripts/deploy.js --network mainnet
+```
+
+## 📝 Contract Interaction
+
+### Using Hardhat Console
+
+```bash
+npx hardhat console --network localhost
+```
+
+```javascript
+// Get contract instance
+const Settlement = await ethers.getContractFactory("SettlementContract");
+const settlement = await Settlement.attach("YOUR_CONTRACT_ADDRESS");
+
+// Deposit funds
+await settlement.deposit({ value: ethers.parseEther("1") });
+
+// Create a payable
+const txId = ethers.id("tx-001");
+await settlement.createPayable(txId, "0xRecipientAddress", ethers.parseEther("0.5"));
+
+// Settle with ZK proof
+const proof = {
+  a: [1, 2],
+  b: [[3, 4], [5, 6]],
+  c: [7, 8],
+  publicSignals: [9, 10]
+};
+await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+```
+
+## 🔐 Contract Verification
+
+After deployment, verify on Etherscan:
+
+```bash
+npx hardhat verify --network sepolia YOUR_CONTRACT_ADDRESS
+```
+
+## 📚 Contract Functions
+
+### SettlementContract
+
+#### Public Functions
+- `createPayable(bytes32 id, address to, uint256 amount)` - Create new payable transaction
+- `settlePayable(bytes32 id, uint[2] a, uint[2][2] b, uint[2] c, uint[] publicSignals)` - Settle with ZK proof
+- `deposit()` - Deposit ETH into contract
+- `withdraw(uint256 amount)` - Withdraw ETH (owner only)
+- `pause()` / `unpause()` - Emergency controls (owner only)
+- `getPayable(bytes32 id)` - Get payable details
+- `isSettled(bytes32 id)` - Check settlement status
+- `getBalance()` - Get contract balance
+
+### Groth16Verifier
+
+#### Public Functions
+- `verifyProof(uint[2] a, uint[2][2] b, uint[2] c, uint[] input)` - Verify ZK proof
+- `validateProofStructure(uint[2] a, uint[2][2] b, uint[2] c)` - Validate proof format
+
+## 🔒 Security Considerations
+
+1. **ZK Proof Verification**: The current `Groth16Verifier` is a template. For production:
+   - Generate actual circuit using Circom
+   - Use snarkjs to export proper Solidity verifier
+   - Replace template with generated verifier
+
+2. **Access Control**: 
+   - Only owner can create and settle payables
+   - Implement multi-sig for production
+
+3. **Pausability**: Emergency pause mechanism for critical situations
+
+4. **Reentrancy**: Uses checks-effects-interactions pattern
+
+## 🛣️ Production Roadmap
+
+### Phase 1: ZK Circuit Implementation
+- [ ] Design transaction circuit in Circom
+- [ ] Generate trusted setup
+- [ ] Export Solidity verifier
+- [ ] Integrate verifier with SettlementContract
+
+### Phase 2: Security Audit
+- [ ] Complete security audit
+- [ ] Implement recommended fixes
+- [ ] Bug bounty program
+
+### Phase 3: Deployment
+- [ ] Deploy to testnet
+- [ ] Extensive testing
+- [ ] Deploy to mainnet
+
+## 📊 Gas Estimates
+
+| Function | Gas Cost (approx) |
+|----------|-------------------|
+| createPayable | ~80,000 |
+| settlePayable | ~120,000 |
+| deposit | ~45,000 |
+| withdraw | ~30,000 |
+
+*Note: Actual gas costs depend on network conditions and transaction parameters*
+
+## 🧩 Integration with Rust Backend
+
+The smart contracts are designed to work with the Rust off-chain system:
+
+1. Rust generates ZK proofs using ark-groth16
+2. Proofs are submitted to `settlePayable()` function
+3. Contract verifies and executes settlement
+
+### Contract Address Configuration
+
+Set in your Rust `.env`:
+```bash
+SETTLEMENT_CONTRACT_ADDRESS=0xYourDeployedContractAddress
+```
+
+## 📄 License
+
+MIT
+
+## 🤝 Contributing
+
+1. Fork the repository
+2. Create your feature branch
+3. Write tests for new features
+4. Ensure all tests pass
+5. Submit a pull request
+
+## 📞 Support
+
+For issues and questions:
+- Open an issue on GitHub
+- Check existing issues for solutions
+
+## ⚠️ Disclaimer
+
+This software is provided as-is. Use at your own risk. Always audit smart contracts before deploying to mainnet with real funds.
