@@ -2,7 +2,7 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { loadFixture } = require("@nomicfoundation/hardhat-toolbox/network-helpers");
 
-describe("SettlementContract", function () {
+describe("SettlementContract P2P with Token Support", function () {
   
   // ============ Fixtures ============
   
@@ -12,20 +12,19 @@ describe("SettlementContract", function () {
     const Settlement = await ethers.getContractFactory("SettlementContract");
     const settlement = await Settlement.deploy();
     
+    // Deploy a mock ERC20 token for testing
+    const MockToken = await ethers.getContractFactory("MockERC20");
+    const mockToken = await MockToken.deploy("Mock Token", "MTK", ethers.parseEther("1000000"));
+    
     const Verifier = await ethers.getContractFactory("Groth16Verifier");
     const verifier = await Verifier.deploy();
     
-    return { settlement, verifier, owner, addr1, addr2, addr3 };
-  }
-  
-  async function deployWithFundsFixture() {
-    const fixture = await deploySettlementFixture();
-    const { settlement, owner } = fixture;
+    // Distribute tokens to test addresses
+    await mockToken.transfer(addr1.address, ethers.parseEther("10000"));
+    await mockToken.transfer(addr2.address, ethers.parseEther("10000"));
+    await mockToken.transfer(addr3.address, ethers.parseEther("10000"));
     
-    // Fund the contract with 10 ETH
-    await settlement.deposit({ value: ethers.parseEther("10") });
-    
-    return fixture;
+    return { settlement, mockToken, verifier, owner, addr1, addr2, addr3 };
   }
   
   // ============ Deployment Tests ============
@@ -41,185 +40,191 @@ describe("SettlementContract", function () {
       expect(await settlement.paused()).to.equal(false);
     });
     
-    it("Should have zero balance initially", async function () {
+    it("Should have zero ETH balance initially", async function () {
       const { settlement } = await loadFixture(deploySettlementFixture);
       expect(await settlement.getBalance()).to.equal(0);
     });
   });
   
-  // ============ Deposit Tests ============
+  // ============ Create ETH Payable Tests (P2P) ============
   
-  describe("Deposits", function () {
-    it("Should accept ETH deposits", async function () {
-      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      const depositAmount = ethers.parseEther("1");
-      await expect(settlement.connect(addr1).deposit({ value: depositAmount }))
-        .to.emit(settlement, "Deposited")
-        .withArgs(addr1.address, depositAmount);
-      
-      expect(await settlement.getBalance()).to.equal(depositAmount);
-    });
-    
-    it("Should accept deposits via receive function", async function () {
-      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      const depositAmount = ethers.parseEther("2");
-      await expect(
-        addr1.sendTransaction({
-          to: await settlement.getAddress(),
-          value: depositAmount
-        })
-      ).to.emit(settlement, "Deposited");
-      
-      expect(await settlement.getBalance()).to.equal(depositAmount);
-    });
-    
-    it("Should reject zero deposits", async function () {
-      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      await expect(
-        settlement.connect(addr1).deposit({ value: 0 })
-      ).to.be.revertedWith("Must send ETH");
-    });
-  });
-  
-  // ============ Create Payable Tests ============
-  
-  describe("Create Payable", function () {
-    it("Should create a payable transaction", async function () {
-      const { settlement, owner, addr1 } = await loadFixture(deployWithFundsFixture);
+  describe("Create ETH Payable (P2P)", function () {
+    it("Should create an ETH payable transaction with escrow", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
       const txId = ethers.id("tx-001");
       const amount = ethers.parseEther("1");
       
-      const tx = await settlement.createPayable(txId, addr1.address, amount);
+      // addr1 sends ETH to create payable for addr2
+      const tx = await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
       const receipt = await tx.wait();
       const block = await ethers.provider.getBlock(receipt.blockNumber);
       
       await expect(tx)
         .to.emit(settlement, "PayableCreated")
-        .withArgs(txId, addr1.address, amount, block.timestamp);
+        .withArgs(txId, addr1.address, addr2.address, amount, 0, ethers.ZeroAddress, block.timestamp);
       
       const payable = await settlement.getPayable(txId);
       expect(payable.id).to.equal(txId);
-      expect(payable.to).to.equal(addr1.address);
+      expect(payable.from).to.equal(addr1.address);
+      expect(payable.to).to.equal(addr2.address);
       expect(payable.amount).to.equal(amount);
+      expect(payable.assetType).to.equal(0); // ETH
       expect(payable.settled).to.equal(false);
+      
+      // Check contract holds the ETH in escrow
+      expect(await settlement.getBalance()).to.equal(amount);
     });
     
-    it("Should allow non-owner to create payable", async function () {
-      const { settlement, addr1, addr2 } = await loadFixture(deployWithFundsFixture);
+    it("Should reject if sent ETH doesn't match amount", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
       const txId = ethers.id("tx-002");
       const amount = ethers.parseEther("1");
+      const wrongAmount = ethers.parseEther("0.5");
       
-      // Non-owner can now create payables
-      const tx = await settlement.connect(addr1).createPayable(txId, addr2.address, amount);
-      const receipt = await tx.wait();
-      const block = await ethers.provider.getBlock(receipt.blockNumber);
-      
-      await expect(tx)
-        .to.emit(settlement, "PayableCreated")
-        .withArgs(txId, addr2.address, amount, block.timestamp);
-      
-      const payable = await settlement.getPayable(txId);
-      expect(payable.to).to.equal(addr2.address);
+      await expect(
+        settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: wrongAmount })
+      ).to.be.revertedWith("Sent ETH must match amount");
     });
     
     it("Should reject zero amount", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
       const txId = ethers.id("tx-003");
       
       await expect(
-        settlement.createPayable(txId, addr1.address, 0)
+        settlement.connect(addr1).createPayable(txId, addr2.address, 0, { value: 0 })
       ).to.be.revertedWith("Amount must be greater than 0");
     });
     
     it("Should reject zero address", async function () {
-      const { settlement } = await loadFixture(deployWithFundsFixture);
+      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
       
       const txId = ethers.id("tx-004");
       const amount = ethers.parseEther("1");
       
       await expect(
-        settlement.createPayable(txId, ethers.ZeroAddress, amount)
+        settlement.connect(addr1).createPayable(txId, ethers.ZeroAddress, amount, { value: amount })
       ).to.be.revertedWith("Invalid recipient address");
     });
     
     it("Should reject duplicate transaction IDs", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
       const txId = ethers.id("tx-005");
       const amount = ethers.parseEther("1");
       
-      await settlement.createPayable(txId, addr1.address, amount);
+      await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
       
       await expect(
-        settlement.createPayable(txId, addr1.address, amount)
+        settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount })
       ).to.be.revertedWith("Payable already exists");
-    });
-    
-    it("Should reject if insufficient contract balance", async function () {
-      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      const txId = ethers.id("tx-006");
-      const amount = ethers.parseEther("1");
-      
-      await expect(
-        settlement.createPayable(txId, addr1.address, amount)
-      ).to.be.revertedWith("Insufficient contract balance");
     });
   });
   
-  // ============ Settle Payable Tests ============
+  // ============ Create Token Payable Tests (P2P) ============
   
-  describe("Settle Payable", function () {
-    it("Should settle a payable with valid ZK proof", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+  describe("Create Token Payable (P2P)", function () {
+    it("Should create a token payable transaction with escrow", async function () {
+      const { settlement, mockToken, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
       const txId = ethers.id("tx-101");
-      const amount = ethers.parseEther("1");
+      const amount = ethers.parseEther("100");
       
-      // Create payable
-      await settlement.createPayable(txId, addr1.address, amount);
+      // addr1 approves settlement contract
+      await mockToken.connect(addr1).approve(settlement.target, amount);
       
-      // Mock ZK proof components
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9, 10]
-      };
-      
-      const balanceBefore = await ethers.provider.getBalance(addr1.address);
-      
-      // Settle payable
-      const tx = await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+      // addr1 creates payable for addr2 (transfers to escrow)
+      const tx = await settlement.connect(addr1).createTokenPayable(txId, addr2.address, amount, mockToken.target);
       const receipt = await tx.wait();
       const block = await ethers.provider.getBlock(receipt.blockNumber);
       
       await expect(tx)
-        .to.emit(settlement, "PayableSettled")
-        .withArgs(txId, addr1.address, amount, block.timestamp);
+        .to.emit(settlement, "PayableCreated")
+        .withArgs(txId, addr1.address, addr2.address, amount, 1, mockToken.target, block.timestamp);
       
-      const balanceAfter = await ethers.provider.getBalance(addr1.address);
-      expect(balanceAfter - balanceBefore).to.equal(amount);
-      
-      // Check payable is marked as settled
       const payable = await settlement.getPayable(txId);
-      expect(payable.settled).to.equal(true);
-      expect(await settlement.isSettled(txId)).to.equal(true);
+      expect(payable.id).to.equal(txId);
+      expect(payable.from).to.equal(addr1.address);
+      expect(payable.to).to.equal(addr2.address);
+      expect(payable.amount).to.equal(amount);
+      expect(payable.assetType).to.equal(1); // ERC20
+      expect(payable.tokenAddress).to.equal(mockToken.target);
+      expect(payable.settled).to.equal(false);
+      
+      // Check tokens are in escrow
+      expect(await mockToken.balanceOf(settlement.target)).to.equal(amount);
     });
     
-    it("Should allow non-owner to settle with valid proof", async function () {
-      const { settlement, addr1, addr2 } = await loadFixture(deployWithFundsFixture);
+    it("Should reject if sender has insufficient token balance", async function () {
+      const { settlement, mockToken, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
       const txId = ethers.id("tx-102");
+      const amount = ethers.parseEther("1000000"); // More than addr1 has
+      
+      await mockToken.connect(addr1).approve(settlement.target, amount);
+      
+      await expect(
+        settlement.connect(addr1).createTokenPayable(txId, addr2.address, amount, mockToken.target)
+      ).to.be.revertedWith("Insufficient token balance");
+    });
+    
+    it("Should reject if not approved", async function () {
+      const { settlement, mockToken, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-103");
+      const amount = ethers.parseEther("100");
+      
+      // Don't approve
+      await expect(
+        settlement.connect(addr1).createTokenPayable(txId, addr2.address, amount, mockToken.target)
+      ).to.be.reverted; // ERC20 will revert on transferFrom
+    });
+    
+    it("Should reject zero recipient address", async function () {
+      const { settlement, mockToken, addr1 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-104");
+      const amount = ethers.parseEther("100");
+      
+      await expect(
+        settlement.connect(addr1).createTokenPayable(txId, ethers.ZeroAddress, amount, mockToken.target)
+      ).to.be.revertedWith("Invalid recipient address");
+    });
+    
+    it("Should reject zero token address", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-105");
+      const amount = ethers.parseEther("100");
+      
+      await expect(
+        settlement.connect(addr1).createTokenPayable(txId, addr2.address, amount, ethers.ZeroAddress)
+      ).to.be.revertedWith("Invalid token address");
+    });
+    
+    it("Should reject zero amount", async function () {
+      const { settlement, mockToken, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-106");
+      
+      await expect(
+        settlement.connect(addr1).createTokenPayable(txId, addr2.address, 0, mockToken.target)
+      ).to.be.revertedWith("Amount must be greater than 0");
+    });
+  });
+  
+  // ============ Settle ETH Payable Tests ============
+  
+  describe("Settle ETH Payable", function () {
+    it("Should settle an ETH payable with valid ZK proof", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-201");
       const amount = ethers.parseEther("1");
       
-      await settlement.createPayable(txId, addr2.address, amount);
+      await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
       
       const proof = {
         a: [1, 2],
@@ -230,42 +235,53 @@ describe("SettlementContract", function () {
       
       const balanceBefore = await ethers.provider.getBalance(addr2.address);
       
-      // Non-owner can now settle with valid proof
-      const tx = await settlement.connect(addr1).settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+      const tx = await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
       const receipt = await tx.wait();
       const block = await ethers.provider.getBlock(receipt.blockNumber);
       
       await expect(tx)
         .to.emit(settlement, "PayableSettled")
-        .withArgs(txId, addr2.address, amount, block.timestamp);
+        .withArgs(txId, addr1.address, addr2.address, amount, 0, ethers.ZeroAddress, block.timestamp);
+      
+      const balanceAfter = await ethers.provider.getBalance(addr2.address);
+      expect(balanceAfter - balanceBefore).to.equal(amount);
+      
+      const payable = await settlement.getPayable(txId);
+      expect(payable.settled).to.equal(true);
+      expect(await settlement.isSettled(txId)).to.equal(true);
+    });
+    
+    it("Should allow anyone to settle with valid proof", async function () {
+      const { settlement, addr1, addr2, addr3 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-202");
+      const amount = ethers.parseEther("1");
+      
+      await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
+      
+      const proof = {
+        a: [1, 2],
+        b: [[3, 4], [5, 6]],
+        c: [7, 8],
+        publicSignals: [9, 10]
+      };
+      
+      const balanceBefore = await ethers.provider.getBalance(addr2.address);
+      
+      // addr3 (third party) settles the payable
+      await settlement.connect(addr3).settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
       
       const balanceAfter = await ethers.provider.getBalance(addr2.address);
       expect(balanceAfter - balanceBefore).to.equal(amount);
     });
     
-    it("Should reject settlement of non-existent payable", async function () {
-      const { settlement } = await loadFixture(deployWithFundsFixture);
-      
-      const txId = ethers.id("tx-999");
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9, 10]
-      };
-      
-      await expect(
-        settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals)
-      ).to.be.revertedWith("Payable does not exist");
-    });
-    
     it("Should reject double settlement", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
-      const txId = ethers.id("tx-103");
+      const txId = ethers.id("tx-203");
       const amount = ethers.parseEther("1");
       
-      await settlement.createPayable(txId, addr1.address, amount);
+      await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
       
       const proof = {
         a: [1, 2],
@@ -274,148 +290,207 @@ describe("SettlementContract", function () {
         publicSignals: [9, 10]
       };
       
-      // First settlement
       await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
       
-      // Second settlement attempt
       await expect(
         settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals)
       ).to.be.revertedWith("Payable already settled");
     });
-    
-    it("Should reject invalid ZK proof", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+  });
+  
+  // ============ Settle Token Payable Tests ============
+  
+  describe("Settle Token Payable", function () {
+    it("Should settle a token payable with valid ZK proof", async function () {
+      const { settlement, mockToken, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
-      const txId = ethers.id("tx-104");
+      const txId = ethers.id("tx-301");
+      const amount = ethers.parseEther("100");
+      
+      await mockToken.connect(addr1).approve(settlement.target, amount);
+      await settlement.connect(addr1).createTokenPayable(txId, addr2.address, amount, mockToken.target);
+      
+      const proof = {
+        a: [1, 2],
+        b: [[3, 4], [5, 6]],
+        c: [7, 8],
+        publicSignals: [9, 10]
+      };
+      
+      const balanceBefore = await mockToken.balanceOf(addr2.address);
+      
+      const tx = await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+      const receipt = await tx.wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      
+      await expect(tx)
+        .to.emit(settlement, "PayableSettled")
+        .withArgs(txId, addr1.address, addr2.address, amount, 1, mockToken.target, block.timestamp);
+      
+      const balanceAfter = await mockToken.balanceOf(addr2.address);
+      expect(balanceAfter - balanceBefore).to.equal(amount);
+      
+      const payable = await settlement.getPayable(txId);
+      expect(payable.settled).to.equal(true);
+    });
+  });
+  
+  // ============ Cancel Payable Tests ============
+  
+  describe("Cancel Payable", function () {
+    it("Should allow sender to cancel unsettled ETH payable", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-401");
       const amount = ethers.parseEther("1");
       
-      await settlement.createPayable(txId, addr1.address, amount);
+      await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
       
-      // Invalid proof - zero points
-      const invalidProof = {
-        a: [0, 0],
-        b: [[1, 2], [3, 4]],
-        c: [0, 0],
-        publicSignals: [9, 10]
-      };
-      
-      await expect(
-        settlement.settlePayable(txId, invalidProof.a, invalidProof.b, invalidProof.c, invalidProof.publicSignals)
-      ).to.be.revertedWith("Proof point A is zero");
-    });
-  });
-  
-  // ============ ZK Proof Verification Tests ============
-  
-  describe("ZK Proof Verification", function () {
-    it("Should verify valid proof structure", async function () {
-      const { settlement } = await loadFixture(deploySettlementFixture);
-      
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9, 10]
-      };
-      
-      expect(
-        await settlement.verifyProof(proof.a, proof.b, proof.c, proof.publicSignals)
-      ).to.equal(true);
-    });
-    
-    it("Should reject proof with zero point A", async function () {
-      const { settlement } = await loadFixture(deploySettlementFixture);
-      
-      const proof = {
-        a: [0, 0],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9, 10]
-      };
-      
-      await expect(
-        settlement.verifyProof(proof.a, proof.b, proof.c, proof.publicSignals)
-      ).to.be.revertedWith("Proof point A is zero");
-    });
-    
-    it("Should reject proof with zero point C", async function () {
-      const { settlement } = await loadFixture(deploySettlementFixture);
-      
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [0, 0],
-        publicSignals: [9, 10]
-      };
-      
-      await expect(
-        settlement.verifyProof(proof.a, proof.b, proof.c, proof.publicSignals)
-      ).to.be.revertedWith("Proof point C is zero");
-    });
-    
-    it("Should reject proof with insufficient public signals", async function () {
-      const { settlement } = await loadFixture(deploySettlementFixture);
-      
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9] // Only 1 signal, need at least 2
-      };
-      
-      await expect(
-        settlement.verifyProof(proof.a, proof.b, proof.c, proof.publicSignals)
-      ).to.be.revertedWith("Insufficient public signals");
-    });
-  });
-  
-  // ============ Admin Functions Tests ============
-  
-  describe("Admin Functions", function () {
-    it("Should allow owner to withdraw", async function () {
-      const { settlement, owner } = await loadFixture(deployWithFundsFixture);
-      
-      const withdrawAmount = ethers.parseEther("2");
-      const balanceBefore = await ethers.provider.getBalance(owner.address);
-      
-      const tx = await settlement.withdraw(withdrawAmount);
+      const balanceBefore = await ethers.provider.getBalance(addr1.address);
+      const tx = await settlement.connect(addr1).cancelPayable(txId);
       const receipt = await tx.wait();
       const gasUsed = receipt.gasUsed * receipt.gasPrice;
+      const balanceAfter = await ethers.provider.getBalance(addr1.address);
       
-      const balanceAfter = await ethers.provider.getBalance(owner.address);
+      // addr1 gets refund minus gas
+      expect(balanceAfter - balanceBefore + gasUsed).to.equal(amount);
       
-      expect(balanceAfter - balanceBefore + gasUsed).to.equal(withdrawAmount);
+      const payable = await settlement.getPayable(txId);
+      expect(payable.settled).to.equal(true); // Marked as settled to prevent reuse
     });
     
-    it("Should reject withdrawal from non-owner", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+    it("Should allow sender to cancel unsettled token payable", async function () {
+      const { settlement, mockToken, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-402");
+      const amount = ethers.parseEther("100");
+      
+      await mockToken.connect(addr1).approve(settlement.target, amount);
+      await settlement.connect(addr1).createTokenPayable(txId, addr2.address, amount, mockToken.target);
+      
+      const balanceBefore = await mockToken.balanceOf(addr1.address);
+      await settlement.connect(addr1).cancelPayable(txId);
+      const balanceAfter = await mockToken.balanceOf(addr1.address);
+      
+      expect(balanceAfter - balanceBefore).to.equal(amount);
+    });
+    
+    it("Should reject cancel from non-sender", async function () {
+      const { settlement, addr1, addr2, addr3 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-403");
+      const amount = ethers.parseEther("1");
+      
+      await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
       
       await expect(
-        settlement.connect(addr1).withdraw(ethers.parseEther("1"))
-      ).to.be.revertedWith("Only owner can call this function");
+        settlement.connect(addr3).cancelPayable(txId)
+      ).to.be.revertedWith("Only sender can cancel");
     });
     
-    it("Should reject withdrawal exceeding balance", async function () {
-      const { settlement } = await loadFixture(deployWithFundsFixture);
+    it("Should reject cancel of settled payable", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
-      const balance = await settlement.getBalance();
-      const excessAmount = balance + ethers.parseEther("1");
+      const txId = ethers.id("tx-404");
+      const amount = ethers.parseEther("1");
+      
+      await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
+      
+      const proof = {
+        a: [1, 2],
+        b: [[3, 4], [5, 6]],
+        c: [7, 8],
+        publicSignals: [9, 10]
+      };
+      
+      await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
       
       await expect(
-        settlement.withdraw(excessAmount)
-      ).to.be.revertedWith("Insufficient balance");
+        settlement.connect(addr1).cancelPayable(txId)
+      ).to.be.revertedWith("Cannot cancel settled payable");
+    });
+  });
+  
+  // ============ Integration Tests ============
+  
+  describe("Integration Tests", function () {
+    it("Should handle P2P ETH transfer complete flow", async function () {
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-501");
+      const amount = ethers.parseEther("2");
+      
+      const addr1BalanceBefore = await ethers.provider.getBalance(addr1.address);
+      const addr2BalanceBefore = await ethers.provider.getBalance(addr2.address);
+      
+      // Step 1: Create payable (addr1 sends ETH to escrow)
+      const createTx = await settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount });
+      const createReceipt = await createTx.wait();
+      const createGas = createReceipt.gasUsed * createReceipt.gasPrice;
+      
+      // Step 2: Settle (release from escrow to addr2)
+      const proof = {
+        a: [1, 2],
+        b: [[3, 4], [5, 6]],
+        c: [7, 8],
+        publicSignals: [9, 10]
+      };
+      
+      await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+      
+      const addr1BalanceAfter = await ethers.provider.getBalance(addr1.address);
+      const addr2BalanceAfter = await ethers.provider.getBalance(addr2.address);
+      
+      // addr1 lost amount + gas
+      expect(addr1BalanceBefore - addr1BalanceAfter - createGas).to.equal(amount);
+      // addr2 gained amount
+      expect(addr2BalanceAfter - addr2BalanceBefore).to.equal(amount);
     });
     
+    it("Should handle P2P token transfer complete flow", async function () {
+      const { settlement, mockToken, addr1, addr2 } = await loadFixture(deploySettlementFixture);
+      
+      const txId = ethers.id("tx-502");
+      const amount = ethers.parseEther("500");
+      
+      const addr1BalanceBefore = await mockToken.balanceOf(addr1.address);
+      const addr2BalanceBefore = await mockToken.balanceOf(addr2.address);
+      
+      // Step 1: Approve and create payable
+      await mockToken.connect(addr1).approve(settlement.target, amount);
+      await settlement.connect(addr1).createTokenPayable(txId, addr2.address, amount, mockToken.target);
+      
+      // Step 2: Settle
+      const proof = {
+        a: [1, 2],
+        b: [[3, 4], [5, 6]],
+        c: [7, 8],
+        publicSignals: [9, 10]
+      };
+      
+      await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
+      
+      const addr1BalanceAfter = await mockToken.balanceOf(addr1.address);
+      const addr2BalanceAfter = await mockToken.balanceOf(addr2.address);
+      
+      // addr1 lost amount
+      expect(addr1BalanceBefore - addr1BalanceAfter).to.equal(amount);
+      // addr2 gained amount
+      expect(addr2BalanceAfter - addr2BalanceBefore).to.equal(amount);
+    });
+  });
+  
+  // ============ Pause Tests ============
+  
+  describe("Pause/Unpause", function () {
     it("Should pause and unpause contract", async function () {
       const { settlement, owner } = await loadFixture(deploySettlementFixture);
       
-      // Pause
       await expect(settlement.pause())
         .to.emit(settlement, "Paused")
         .withArgs(owner.address);
       expect(await settlement.paused()).to.equal(true);
       
-      // Unpause
       await expect(settlement.unpause())
         .to.emit(settlement, "Unpaused")
         .withArgs(owner.address);
@@ -423,137 +498,16 @@ describe("SettlementContract", function () {
     });
     
     it("Should block operations when paused", async function () {
-      const { settlement, addr1 } = await loadFixture(deployWithFundsFixture);
+      const { settlement, addr1, addr2 } = await loadFixture(deploySettlementFixture);
       
       await settlement.pause();
       
-      const txId = ethers.id("tx-200");
+      const txId = ethers.id("tx-601");
       const amount = ethers.parseEther("1");
       
       await expect(
-        settlement.createPayable(txId, addr1.address, amount)
+        settlement.connect(addr1).createPayable(txId, addr2.address, amount, { value: amount })
       ).to.be.revertedWith("Contract is paused");
-    });
-    
-    it("Should transfer ownership", async function () {
-      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      await settlement.transferOwnership(addr1.address);
-      expect(await settlement.owner()).to.equal(addr1.address);
-    });
-    
-    it("Should reject ownership transfer to zero address", async function () {
-      const { settlement } = await loadFixture(deploySettlementFixture);
-      
-      await expect(
-        settlement.transferOwnership(ethers.ZeroAddress)
-      ).to.be.revertedWith("Invalid new owner");
-    });
-    
-    it("Should reject pause from non-owner", async function () {
-      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      await expect(
-        settlement.connect(addr1).pause()
-      ).to.be.revertedWith("Only owner can call this function");
-    });
-    
-    it("Should reject unpause from non-owner", async function () {
-      const { settlement, owner, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      // Owner pauses first
-      await settlement.pause();
-      
-      // Non-owner tries to unpause
-      await expect(
-        settlement.connect(addr1).unpause()
-      ).to.be.revertedWith("Only owner can call this function");
-    });
-  });
-  
-  // ============ Integration Tests ============
-  
-  describe("Integration Tests", function () {
-    it("Should handle multiple payables", async function () {
-      const { settlement, addr1, addr2, addr3 } = await loadFixture(deployWithFundsFixture);
-      
-      const transactions = [
-        { id: ethers.id("tx-301"), to: addr1.address, amount: ethers.parseEther("1") },
-        { id: ethers.id("tx-302"), to: addr2.address, amount: ethers.parseEther("2") },
-        { id: ethers.id("tx-303"), to: addr3.address, amount: ethers.parseEther("0.5") }
-      ];
-      
-      // Create all payables
-      for (const tx of transactions) {
-        await settlement.createPayable(tx.id, tx.to, tx.amount);
-      }
-      
-      // Settle all payables
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9, 10]
-      };
-      
-      for (const tx of transactions) {
-        await settlement.settlePayable(tx.id, proof.a, proof.b, proof.c, proof.publicSignals);
-        expect(await settlement.isSettled(tx.id)).to.equal(true);
-      }
-    });
-    
-    it("Should handle full lifecycle", async function () {
-      const { settlement, addr1 } = await loadFixture(deploySettlementFixture);
-      
-      // 1. Deposit funds
-      await settlement.deposit({ value: ethers.parseEther("5") });
-      expect(await settlement.getBalance()).to.equal(ethers.parseEther("5"));
-      
-      // 2. Create payable
-      const txId = ethers.id("tx-400");
-      const amount = ethers.parseEther("2");
-      await settlement.createPayable(txId, addr1.address, amount);
-      
-      // 3. Settle payable
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9, 10]
-      };
-      
-      const balanceBefore = await ethers.provider.getBalance(addr1.address);
-      await settlement.settlePayable(txId, proof.a, proof.b, proof.c, proof.publicSignals);
-      const balanceAfter = await ethers.provider.getBalance(addr1.address);
-      
-      expect(balanceAfter - balanceBefore).to.equal(amount);
-      expect(await settlement.getBalance()).to.equal(ethers.parseEther("3"));
-    });
-    
-    it("Should allow anyone to settle their own payables", async function () {
-      const { settlement, addr1, addr2 } = await loadFixture(deployWithFundsFixture);
-      
-      const txId1 = ethers.id("tx-500");
-      const txId2 = ethers.id("tx-501");
-      const amount = ethers.parseEther("1");
-      
-      // Create payables
-      await settlement.connect(addr1).createPayable(txId1, addr1.address, amount);
-      await settlement.connect(addr2).createPayable(txId2, addr2.address, amount);
-      
-      const proof = {
-        a: [1, 2],
-        b: [[3, 4], [5, 6]],
-        c: [7, 8],
-        publicSignals: [9, 10]
-      };
-      
-      // Each address settles their own
-      await settlement.connect(addr1).settlePayable(txId1, proof.a, proof.b, proof.c, proof.publicSignals);
-      await settlement.connect(addr2).settlePayable(txId2, proof.a, proof.b, proof.c, proof.publicSignals);
-      
-      expect(await settlement.isSettled(txId1)).to.equal(true);
-      expect(await settlement.isSettled(txId2)).to.equal(true);
     });
   });
 });

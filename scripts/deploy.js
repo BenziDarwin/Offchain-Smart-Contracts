@@ -1,7 +1,7 @@
 const hre = require("hardhat");
 
 /**
- * Deployment script for SettlementContract and SimpleToken
+ * Deployment script for SettlementContract and MockERC20
  * 
  * Usage:
  *   npx hardhat run scripts/deploy.js --network localhost
@@ -31,16 +31,18 @@ async function main() {
   
   console.log("✅ SettlementContract deployed to:", settlementAddress);
   
-  // Deploy SimpleToken
-  console.log("\n📝 Deploying SimpleToken...");
-  const initialSupply = 1000000; // 1 million tokens
+  // Deploy MockERC20
+  console.log("\n📝 Deploying MockERC20...");
+  const tokenName = "Mock Token";
+  const tokenSymbol = "MTK";
+  const initialSupply = hre.ethers.parseEther("1000000"); // 1 million tokens with 18 decimals
   
-  const SimpleToken = await hre.ethers.getContractFactory("SimpleToken");
-  const token = await SimpleToken.deploy(initialSupply);
+  const MockERC20 = await hre.ethers.getContractFactory("MockERC20");
+  const token = await MockERC20.deploy(tokenName, tokenSymbol, initialSupply);
   await token.waitForDeployment();
   const tokenAddress = await token.getAddress();
   
-  console.log("✅ SimpleToken deployed to:", tokenAddress);
+  console.log("✅ MockERC20 deployed to:", tokenAddress);
   console.log("   Token Name:", await token.name());
   console.log("   Token Symbol:", await token.symbol());
   console.log("   Total Supply:", hre.ethers.formatEther(await token.totalSupply()), "tokens");
@@ -65,7 +67,7 @@ async function main() {
   console.log("-".repeat(70));
   console.log("Groth16Verifier:", verifierAddress);
   console.log("SettlementContract:", settlementAddress);
-  console.log("SimpleToken:", tokenAddress);
+  console.log("MockERC20:", tokenAddress);
   console.log("-".repeat(70));
   console.log("Settlement Balance:", hre.ethers.formatEther(await settlement.getBalance()), "ETH");
   console.log("Token Supply:", hre.ethers.formatEther(await token.totalSupply()), "tokens");
@@ -81,7 +83,7 @@ async function main() {
     contracts: {
       Groth16Verifier: verifierAddress,
       SettlementContract: settlementAddress,
-      SimpleToken: {
+      MockERC20: {
         address: tokenAddress,
         name: await token.name(),
         symbol: await token.symbol(),
@@ -115,7 +117,7 @@ async function main() {
     console.log("\n🔍 To verify contracts on Etherscan:");
     console.log(`npx hardhat verify --network ${hre.network.name} ${verifierAddress}`);
     console.log(`npx hardhat verify --network ${hre.network.name} ${settlementAddress}`);
-    console.log(`npx hardhat verify --network ${hre.network.name} ${tokenAddress} ${initialSupply}`);
+    console.log(`npx hardhat verify --network ${hre.network.name} ${tokenAddress} "${tokenName}" "${tokenSymbol}" ${initialSupply.toString()}`);
   }
 }
 

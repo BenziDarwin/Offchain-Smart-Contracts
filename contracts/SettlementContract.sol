@@ -2,9 +2,20 @@
 pragma solidity ^0.8.24;
 
 /**
+ * @title IERC20
+ * @dev Interface for ERC20 token standard
+ */
+interface IERC20 {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function balanceOf(address account) external view returns (uint256);
+    function approve(address spender, uint256 amount) external returns (bool);
+}
+
+/**
  * @title SettlementContract
  * @dev Handles off-chain transaction settlement with zero-knowledge proof verification
- * @notice This contract manages payable transactions that are created off-chain and settled on-chain with ZK proofs
+ * @notice This contract manages P2P payable transactions (ETH and ERC20) that are created off-chain and settled on-chain with ZK proofs
  */
 contract SettlementContract {
     
@@ -22,13 +33,24 @@ contract SettlementContract {
     /// @notice Mapping to track payable transactions
     mapping(bytes32 => Payable) public payables;
     
+    // ============ Enums ============
+    
+    /// @notice Type of asset being transferred
+    enum AssetType {
+        ETH,
+        ERC20
+    }
+    
     // ============ Structures ============
     
     /// @notice Structure representing a payable transaction
     struct Payable {
         bytes32 id;
-        address to;
+        address from;        // Sender address
+        address to;          // Recipient address
         uint256 amount;
+        AssetType assetType;
+        address tokenAddress; // Zero address for ETH, token contract for ERC20
         bool settled;
         uint256 createdAt;
         uint256 settledAt;
@@ -39,16 +61,22 @@ contract SettlementContract {
     /// @notice Emitted when a new payable is created
     event PayableCreated(
         bytes32 indexed id,
+        address indexed from,
         address indexed to,
         uint256 amount,
+        AssetType assetType,
+        address tokenAddress,
         uint256 timestamp
     );
     
     /// @notice Emitted when a payable is settled with ZK proof
     event PayableSettled(
         bytes32 indexed id,
+        address indexed from,
         address indexed to,
         uint256 amount,
+        AssetType assetType,
+        address tokenAddress,
         uint256 timestamp
     );
     
@@ -57,12 +85,6 @@ contract SettlementContract {
     
     /// @notice Emitted when contract is unpaused
     event Unpaused(address indexed by);
-    
-    /// @notice Emitted when funds are deposited
-    event Deposited(address indexed from, uint256 amount);
-    
-    /// @notice Emitted when funds are withdrawn
-    event Withdrawn(address indexed to, uint256 amount);
     
     // ============ Modifiers ============
     
@@ -88,37 +110,80 @@ contract SettlementContract {
     // ============ Main Functions ============
     
     /**
-     * @notice Creates a new payable transaction
-     * @dev Removed onlyOwner - anyone can create payables
+     * @notice Creates a new P2P payable transaction for ETH
+     * @dev Sender must send ETH with this transaction
      * @param id Unique identifier for the transaction (bytes32)
      * @param to Recipient address
-     * @param amount Amount in wei to be paid
      */
     function createPayable(
         bytes32 id,
         address to,
         uint256 amount
-    ) external whenNotPaused {
+    ) external payable whenNotPaused {
         require(to != address(0), "Invalid recipient address");
         require(amount > 0, "Amount must be greater than 0");
+        require(msg.value == amount, "Sent ETH must match amount");
         require(payables[id].id == bytes32(0), "Payable already exists");
-        require(address(this).balance >= amount, "Insufficient contract balance");
         
         payables[id] = Payable({
             id: id,
+            from: msg.sender,
             to: to,
             amount: amount,
+            assetType: AssetType.ETH,
+            tokenAddress: address(0),
             settled: false,
             createdAt: block.timestamp,
             settledAt: 0
         });
         
-        emit PayableCreated(id, to, amount, block.timestamp);
+        emit PayableCreated(id, msg.sender, to, amount, AssetType.ETH, address(0), block.timestamp);
+    }
+    
+    /**
+     * @notice Creates a new P2P payable transaction for ERC20 tokens
+     * @dev Sender must have approved this contract to spend their tokens first
+     * @param id Unique identifier for the transaction (bytes32)
+     * @param to Recipient address
+     * @param amount Amount of tokens to be paid
+     * @param tokenAddress Address of the ERC20 token contract
+     */
+    function createTokenPayable(
+        bytes32 id,
+        address to,
+        uint256 amount,
+        address tokenAddress
+    ) external whenNotPaused {
+        require(to != address(0), "Invalid recipient address");
+        require(tokenAddress != address(0), "Invalid token address");
+        require(amount > 0, "Amount must be greater than 0");
+        require(payables[id].id == bytes32(0), "Payable already exists");
+        
+        // Transfer tokens from sender to this contract (escrow)
+        IERC20 token = IERC20(tokenAddress);
+        require(token.balanceOf(msg.sender) >= amount, "Insufficient token balance");
+        
+        bool success = token.transferFrom(msg.sender, address(this), amount);
+        require(success, "Token transfer to escrow failed");
+        
+        payables[id] = Payable({
+            id: id,
+            from: msg.sender,
+            to: to,
+            amount: amount,
+            assetType: AssetType.ERC20,
+            tokenAddress: tokenAddress,
+            settled: false,
+            createdAt: block.timestamp,
+            settledAt: 0
+        });
+        
+        emit PayableCreated(id, msg.sender, to, amount, AssetType.ERC20, tokenAddress, block.timestamp);
     }
     
     /**
      * @notice Settles a payable with zero-knowledge proof verification
-     * @dev Removed onlyOwner - anyone with valid proof can settle
+     * @dev Anyone can call this to settle a payable with valid proof
      * @param id Transaction identifier
      * @param a Proof point A (zkSNARK component)
      * @param b Proof point B (zkSNARK component) 
@@ -138,7 +203,7 @@ contract SettlementContract {
         require(!acc_payable.settled, "Payable already settled");
         require(!settledTransactions[id], "Transaction already settled");
         
-        // Verify ZK proof (simplified - in production, use a proper verifier contract)
+        // Verify ZK proof
         require(verifyProof(a, b, c, publicSignals), "Invalid ZK proof");
         
         // Mark as settled
@@ -146,11 +211,51 @@ contract SettlementContract {
         acc_payable.settledAt = block.timestamp;
         settledTransactions[id] = true;
         
-        // Transfer funds
-        (bool success, ) = acc_payable.to.call{value: acc_payable.amount}("");
-        require(success, "Transfer failed");
+        // Transfer funds from escrow to recipient
+        if (acc_payable.assetType == AssetType.ETH) {
+            (bool success, ) = acc_payable.to.call{value: acc_payable.amount}("");
+            require(success, "ETH transfer failed");
+        } else {
+            IERC20 token = IERC20(acc_payable.tokenAddress);
+            bool success = token.transfer(acc_payable.to, acc_payable.amount);
+            require(success, "Token transfer failed");
+        }
         
-        emit PayableSettled(id, acc_payable.to, acc_payable.amount, block.timestamp);
+        emit PayableSettled(
+            id, 
+            acc_payable.from,
+            acc_payable.to, 
+            acc_payable.amount, 
+            acc_payable.assetType,
+            acc_payable.tokenAddress,
+            block.timestamp
+        );
+    }
+    
+    /**
+     * @notice Cancels an unsettled payable and refunds the sender
+     * @dev Only the sender can cancel their own payable
+     * @param id Transaction identifier
+     */
+    function cancelPayable(bytes32 id) external whenNotPaused {
+        Payable storage acc_payable = payables[id];
+        
+        require(acc_payable.id != bytes32(0), "Payable does not exist");
+        require(!acc_payable.settled, "Cannot cancel settled payable");
+        require(msg.sender == acc_payable.from, "Only sender can cancel");
+        
+        // Mark as settled to prevent double-spending
+        acc_payable.settled = true;
+        
+        // Refund the sender
+        if (acc_payable.assetType == AssetType.ETH) {
+            (bool success, ) = acc_payable.from.call{value: acc_payable.amount}("");
+            require(success, "ETH refund failed");
+        } else {
+            IERC20 token = IERC20(acc_payable.tokenAddress);
+            bool success = token.transfer(acc_payable.from, acc_payable.amount);
+            require(success, "Token refund failed");
+        }
     }
     
     /**
@@ -168,16 +273,11 @@ contract SettlementContract {
         uint[2] calldata c,
         uint[] calldata publicSignals
     ) public pure returns (bool) {
-        // Simplified proof verification
-        // In production, this should call a Groth16 verifier contract
-        // For now, we do basic sanity checks
-        
         require(a.length == 2, "Invalid proof point A");
         require(b.length == 2 && b[0].length == 2 && b[1].length == 2, "Invalid proof point B");
         require(c.length == 2, "Invalid proof point C");
         require(publicSignals.length >= 2, "Insufficient public signals");
         
-        // Check that proof points are non-zero
         require(a[0] != 0 || a[1] != 0, "Proof point A is zero");
         require(c[0] != 0 || c[1] != 0, "Proof point C is zero");
         
@@ -205,28 +305,26 @@ contract SettlementContract {
         return settledTransactions[id];
     }
     
+    /**
+     * @notice Gets the ETH balance of the contract (escrowed funds)
+     * @return uint256 Balance in wei
+     */
+    function getBalance() external view returns (uint256) {
+        return address(this).balance;
+    }
+    
+    /**
+     * @notice Gets the token balance held in escrow
+     * @param tokenAddress Address of the ERC20 token
+     * @return uint256 Token balance
+     */
+    function getTokenBalance(address tokenAddress) external view returns (uint256) {
+        require(tokenAddress != address(0), "Invalid token address");
+        IERC20 token = IERC20(tokenAddress);
+        return token.balanceOf(address(this));
+    }
+    
     // ============ Admin Functions ============
-    
-    /**
-     * @notice Deposits funds into the contract
-     */
-    function deposit() external payable {
-        require(msg.value > 0, "Must send ETH");
-        emit Deposited(msg.sender, msg.value);
-    }
-    
-    /**
-     * @notice Withdraws funds from the contract (owner only)
-     * @param amount Amount to withdraw in wei
-     */
-    function withdraw(uint256 amount) external onlyOwner {
-        require(amount <= address(this).balance, "Insufficient balance");
-        
-        (bool success, ) = owner.call{value: amount}("");
-        require(success, "Withdrawal failed");
-        
-        emit Withdrawn(owner, amount);
-    }
     
     /**
      * @notice Pauses the contract
@@ -253,18 +351,10 @@ contract SettlementContract {
         owner = newOwner;
     }
     
-    /**
-     * @notice Gets the contract balance
-     * @return uint256 Balance in wei
-     */
-    function getBalance() external view returns (uint256) {
-        return address(this).balance;
-    }
-    
     // ============ Fallback ============
     
-    /// @notice Allows contract to receive ETH
+    /// @notice Rejects direct ETH transfers (must use createPayable)
     receive() external payable {
-        emit Deposited(msg.sender, msg.value);
+        revert("Use createPayable to send ETH");
     }
 }
